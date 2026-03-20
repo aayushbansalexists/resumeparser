@@ -1,0 +1,5 @@
+setup.sh
+.env
+resume.pdf
+__pycache__/
+.venv/

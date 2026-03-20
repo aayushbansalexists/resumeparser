@@ -1,0 +1,189 @@
+Resume Parser API — Accept a PDF resume, return structured JSON (name, skills, experience, education).
+
+PDF, DOCX, RTF, and plain text input via file upload or URL
+
+Structured JSON output: name, email, phone, location, education, experience, skills, certifications
+
+OCR fallback for scanned/image-based resumes
+
+
+Confidence Scoring per Field — Every extracted field gets a confidence: 0.0–1.0 score. Competitors return data with zero signal on reliability. A recruiter's ATS can flag low-confidence fields for human review instead of silently trusting garbage output.
+
+
+Skill Taxonomy Normalization — Map raw skills to a standardized taxonomy (ESCO or O*NET). "ReactJS", "React.js", and "React" all resolve to the same canonical skill ID. This is the #1 pain point for ATS tools doing candidate search.
+
+Career Trajectory Score — An AI-generated score (0–100) estimating upward career momentum: are titles getting more senior? Is tenure reasonable? Gaps explainable? Recruiters love this as a first-pass filter.
+
+Job Description Match Endpoint — A second endpoint: POST /match accepts a resume + job description and returns a fit_score, matched skills, missing skills, and suggested resume edits. This alone makes your API 10x stickier.
+
+"Red Flag" Detector — Flags patterns like unexplained employment gaps >6 months, suspiciously short tenures, repeated job-hopping, or vague role descriptions. Return as flags: [{ type, severity, explanation }]. Recruiters manually check for this today.
+
+Seniority Level Classifier — Automatically classify the candidate as intern / junior / mid / senior / lead / executive based on years of experience, title progression, and responsibility language — not just raw years.
+
+Anonymization Mode — A ?anonymize=true param strips name, photo, gender indicators, age, and address from the output before returning. Enables bias-free hiring; a legal/compliance selling point in EU and increasingly India.
+
+Bulk Async Endpoint — POST /parse/batch accepts a ZIP of resumes or array of URLs, returns a job_id, and processes asynchronously. Recruiters with 10,000+ resumes need this — it's the enterprise unlock.
+
+Resume Quality Score — Grade the resume itself (A–F) on completeness, formatting clarity, keyword density, and ATS-friendliness. Job seekers and platforms building resume builders will pay for this as a standalone feature.
+
+
+~
+/roast endpoint — Returns a brutally honest, LLM-generated critique of the resume. Developers will tweet this. Job seekers will share it. It's a free marketing machine.
+
+Timeline Visualization Data — Return experience + education as a sorted timeline array, ready to render as a visual career chart in any frontend. No competitor does this out of the box.
+
+LinkedIn URL → Parse — Accept a public LinkedIn profile URL and parse it directly. Hugely in demand, and barely anyone offers it reliably.
+
+~
+
+The /match Endpoint 
+POST /match
+{
+  "resume": "<file or text>",
+  "job_description": "<text or URL>",
+  "mode": "standard" | "full_package",
+  "documents": {
+    "cover_letter": "<file or text>",
+    "portfolio_url": "https://...",
+    "linkedin_summary": "<text>",
+    "references_doc": "<file>"
+  }
+}
+The mode: "full_package" is your novel differentiator — no competitor lets you pass all candidate documents together and score them holistically.
+
+Don't return just one number. Return a score breakdown so developers can build dashboards with it:
+
+Overall Fit Score (0–100) — weighted composite of all sub-scores
+
+Skills Match Score — exact + semantic skill overlap with the JD; "React" matches "ReactJS" matches "frontend framework"
+​
+
+Experience Level Fit — does their seniority match what the JD asks for? A Staff Engineer applying for a Junior role is a signal too
+
+Keyword Density Score — how many JD-specific keywords appear in the resume, weighted by how often they appear in the JD
+​
+
+Education Fit Score — does their degree/field align with requirements? Handles "preferred" vs "required" qualifications differently
+
+Cover Letter Alignment Score (full_package mode) — does the cover letter reinforce the resume's strongest claims, or introduce contradictions?
+​
+
+Consistency Score — cross-document check: does the cover letter mention a skill the resume doesn't have? Does LinkedIn summary contradict job titles? Nobody does this
+
+Cross-Document Contradiction Detector — Compares all submitted documents against each other. Flags things like: "Cover letter claims 5 years of Python experience but resume only shows 2." or "LinkedIn summary lists a role not present in the resume." This is genuinely new and a huge value-add for background verification tools.
+
+Semantic Keyword Gap Analysis — Don't just show missing keywords, show why they matter. Return: { keyword: "Kubernetes", importance: "high", appears_in_jd: 4, appears_in_resume: 0, suggested_insertion: "Under DevOps experience" }. Actionable, not just informational.
+
+"What's Hurting You" Explainer — LLM-generated 3-bullet plain-English explanation of the top 3 reasons the score isn't higher. Something like: "Your resume lacks any mention of team leadership, which appears 6 times in the JD." Recruiters and candidates both love this.
+
+Cover Letter Quality Score (standalone + in full_package) — Score the cover letter independently on: specificity (does it mention the company/role?), tone match (formal vs startup casual), quantified achievements, and ATS keyword inclusion. Return { score, tone, generic_phrases_detected: ["I am a hard worker", "team player"] }.
+
+"Overqualified" Flag — Detect when a candidate is significantly above the JD's level. Return { overqualified: true, risk: "high", reason: "10 years experience for a 2-year role; may churn quickly" }. Hiring managers think about this constantly but no tool surfaces it.
+
+Role Rename Normalizer — The JD says "Software Engineer II", resume says "SDE-2 at Amazon". Your API should recognize these as equivalent. Use a trained mapping of company-specific title conventions (Amazon SDE ↔ Google L4 ↔ Microsoft SDE2).
+
+Tone & Culture Fit Signal (from cover letter) — Parse the cover letter's language for culture signals. A startup posting that says "move fast, wear many hats" should score higher if the cover letter uses dynamic, ownership language vs. stiff corporate prose.
+
+
+Batch Mode for Recruiters
+json
+POST /match/batch
+{
+  "job_description": "<text>",
+  "candidates": [
+    { "id": "c1", "resume": "...", "cover_letter": "..." },
+    { "id": "c2", "resume": "..." }
+  ]
+}
+Returns candidates ranked by fit score with a shortlist_recommendation: true/false flag per candidate. This is the enterprise unlock — a recruiter with 500 applications needs ranked output, not individual calls.
+
+
+Response Shape (Full Package Mode)
+json
+{
+  "overall_score": 78,
+  "shortlist_recommendation": true,
+  "scores": {
+    "skills_match": 85,
+    "experience_fit": 72,
+    "keyword_density": 80,
+    "education_fit": 90,
+    "cover_letter_alignment": 68,
+    "consistency_across_docs": 91
+  },
+  "flags": {
+    "overqualified": false,
+    "contradiction_detected": true,
+    "contradiction_detail": "Cover letter claims AWS certification; not found in resume"
+  },
+  "keyword_gaps": [...],
+  "whats_hurting_you": [
+    "No mention of 'stakeholder management' — appears 5× in JD",
+    "Cover letter is generic; company name not mentioned once",
+    "3-year gap in 2019–2022 unexplained"
+  ],
+  "cover_letter_quality": {
+    "score": 62,
+    "tone": "formal",
+    "generic_phrases": ["passionate about", "team player"]
+  }
+}
+
+AI-Generated Resume Detector — Flag resumes that were likely written by ChatGPT. Detect telltale patterns: unnaturally uniform bullet lengths, over-perfect grammar, suspiciously comprehensive skill coverage, zero typos. Return { ai_written_probability: 0.87, signals: [...] }. With AI spam flooding job pipelines, this is a hot selling point right now.
+
+Resume Inflation Detector — Identify exaggerated claims: vague titles like "Led a team" with no team size, "Increased revenue by X%" without context, or skills listed without any evidence of use in job descriptions. Score each bullet for "verifiability".
+​
+
+Duplicate / Spammed Application Detector — Accept a corpus of resumes and flag near-duplicates — candidates who submit slightly modified versions of the same resume to game the system. Useful for high-volume recruiting platforms.
+​
+
+Employment Gap Classifier — Don't just flag gaps; classify them: parental_leave, education, freelance, unexplained, covid_era. Gaps from 2020–2021 should be auto-tagged differently than a 2024 gap.
+
+
+/benchmark Endpoint — Pass a resume + job title, and compare it against anonymized aggregate stats from your database: "This candidate ranks in the top 23% of Backend Engineers you've seen." Gets more powerful as you accumulate data.
+​
+
+Hiring Rubric Generator — Pass a job description, get back a structured scoring rubric (weightings for skills, experience, education, culture fit) that a human recruiter can use. Powered by LLM, unique to each JD.
+​
+
+Skill Heatmap Data — Return a 2D matrix of candidate skills vs. JD requirements, ready to render as a heatmap. Each cell has a score: present, partial, missing, exceeds. Visual and immediately useful in dashboards.
+​
+
+Retention Risk Score — Based on job-hopping patterns, seniority mismatch, and industry switches, estimate the likelihood a hired candidate will leave within 12 months. Return { retention_risk: "medium", factors: [...] }.
+​
+
+Career Pivot Detector — Identify candidates making a career change. Flag what transferable skills carry over and what's missing. Useful for companies open to non-traditional hires.
+
+
+Auto-Generated Interview Questions — Based on the resume + JD match gaps, generate 5 targeted interview questions to probe the weak areas. "Candidate claims Kubernetes experience but it doesn't appear in any project context — suggested question: 'Walk me through a Kubernetes deployment you owned end-to-end.'".
+
+Candidate Elevator Pitch Generator — Produce a 3-sentence recruiter-ready summary of the candidate for use in emails, ATS notes, or pitching to hiring managers. Saves recruiters 10 minutes per candidate.
+​
+
+Resume Rewrite Suggestions — For each weak bullet in the resume, return a suggested improved version. Original: "Worked on backend." → Suggested: "Developed and maintained RESTful APIs in Node.js serving 50k daily requests." Devs building job-seeker tools will love this endpoint.
+​
+
+Custom Rejection Reason Generator — Given a failed match, generate a professional, specific, non-discriminatory rejection reason suitable for sending to the candidate. Helps companies with GDPR/legal obligations.
+
+
+Multi-Resume Comparison — POST /compare accepts 2–10 resumes and a JD, returns a ranked table with per-dimension scores side-by-side. Recruiter sees instantly who leads in skills, who leads in experience, who's the safer hire.
+​
+
+"Hidden Gem" Scorer — Identify candidates who score low on keywords but high on trajectory, skill adjacency, and learning velocity. Surface candidates traditional ATS systems would discard.
+​
+
+Soft Skills Inference — Parse language patterns across the resume and cover letter to infer soft skills: leadership signals ("managed", "mentored", "owned"), creativity signals, communication quality. Return confidence-weighted soft skill tags.
+
+Industry Transition Readiness — If a candidate is switching industries (e.g. finance → tech), score how "ready" they are based on transferable skills, self-learning signals (certifications, side projects), and language adaptation.
+
+
+Webhook on Batch Completion — When a /batch job finishes, POST results to a developer-provided URL instead of polling. Standard practice, but many API competitors skip it.
+​
+
+Custom Scoring Weights — Let API consumers pass their own weights: { skills: 0.5, experience: 0.3, education: 0.1, cover_letter: 0.1 }. Different companies value different things — this makes your API work for everyone without code changes.
+​
+
+Explainability Mode — Every score comes with a plain-English explanation string describing exactly what drove it up or down. Needed for EU AI Act compliance and increasingly demanded by enterprise buyers.
+
+Versioned Scoring Models — Let clients pin to a specific model version (?model=v2) so a software update never silently changes their shortlisting results. Enterprises will not buy without this.
+​
