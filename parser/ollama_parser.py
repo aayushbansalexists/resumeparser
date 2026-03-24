@@ -83,6 +83,9 @@ Example project entry:
   Input:  "ResumeParser — Built a FastAPI service that parses PDF resumes using LLMs."
   Output: {{"name": "ResumeParser", "description": "Built a FastAPI service that parses PDF resumes using LLMs."}}
 
+  
+THESE WERE JUST EXAMPLES. DO NOT USE THEM IN YOUR FINAL ANSWER. ALWAYS EXTRACT FROM THE RESUME TEXT PROVIDED BELOW, AND NEVER HALLUCINATE OR INVENT INFORMATION.
+
 --- EXTRACTED RESUME TEXT ---
 {text}
 --- END ---
