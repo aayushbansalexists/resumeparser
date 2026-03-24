@@ -10,13 +10,17 @@ def extract_text(filepath: str, suffix: str) -> str:
         return _from_docx(filepath)
     elif suffix == ".rtf":
         return _from_rtf(filepath)
-    else:                          # .txt or unknown
+    else:
         return Path(filepath).read_text(errors="ignore")
 
 
 def _from_pdf(path: str) -> str:
-    from pdfminer.high_level import extract_text as pdf_extract
-    text = pdf_extract(path)
+    import fitz
+    doc = fitz.open(path)
+    blocks = []
+    for page in doc:
+        blocks += sorted(page.get_text("blocks"), key=lambda b: (b[1], b[0]))
+    text = "\n".join(b[4].strip() for b in blocks if b[4].strip())
     if text and len(text.strip()) > 80:
         return text
     return _ocr_pdf(path)

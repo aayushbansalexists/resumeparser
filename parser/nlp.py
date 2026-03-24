@@ -1,4 +1,3 @@
-
 import re
 import spacy
 from typing import Optional
@@ -8,7 +7,10 @@ _nlp = None
 def _get_nlp():
     global _nlp
     if _nlp is None:
-        _nlp = spacy.load("en_core_web_sm")
+        try:
+            _nlp = spacy.load("en_core_web_md")
+        except OSError:
+            _nlp = spacy.load("en_core_web_sm")
     return _nlp
 
 
@@ -36,11 +38,11 @@ def _split_sections(text: str) -> dict[str, str]:
     return {k: "\n".join(v).strip() for k, v in sections.items()}
 
 
-_EMAIL_RE   = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
-_PHONE_RE   = re.compile(
+_EMAIL_RE = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
+_PHONE_RE = re.compile(
     r"(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{4}"
 )
-_URL_RE     = re.compile(r"https?://\S+")
+_URL_RE = re.compile(r"https?://\S+")
 
 def _extract_email(text: str) -> Optional[str]:
     m = _EMAIL_RE.search(text)
@@ -58,15 +60,20 @@ def _extract_phone(text: str) -> Optional[str]:
 
 def _extract_name(text: str) -> Optional[str]:
     nlp = _get_nlp()
-    doc = nlp(text[:600])
+    header = "\n".join(text.splitlines()[:10])
+    doc = nlp(header)
     for ent in doc.ents:
-        if ent.label_ == "PERSON":
+        if ent.label_ == "PERSON" and len(ent.text.split()) >= 2:
             return ent.text.strip()
     for line in text.splitlines():
         line = line.strip()
-        if line and not _EMAIL_RE.search(line) and not _PHONE_RE.search(line):
-            if len(line.split()) <= 5:
-                return line
+        if (
+            line
+            and not _EMAIL_RE.search(line)
+            and not _PHONE_RE.search(line)
+            and len(line.split()) in (2, 3, 4)
+        ):
+            return line
     return None
 
 
@@ -87,7 +94,8 @@ def _extract_skills(section_text: str, full_text: str) -> list[str]:
         item = item.strip(" -–—\t")
         if 1 < len(item) <= 50 and not item.lower().startswith(("skill", "technical")):
             skills.append(item)
-    return list(dict.fromkeys(skills))[:40]   
+    return list(dict.fromkeys(skills))[:40]
+
 
 _DEGREE_RE = re.compile(
     r"(?i)(b\.?[a-z]+|m\.?[a-z]+|ph\.?d|bachelor|master|associate|diploma|b\.tech|m\.tech|bsc|msc)[^\n]{0,120}",
@@ -112,7 +120,7 @@ def _extract_experience(section_text: str, full_text: str) -> list[dict]:
     entries = []
     for m in _ROLE_RE.finditer(raw):
         line = m.group().strip()
-        date_m = _DATE_RANGE_RE.search(raw[max(0, m.start()-150):m.end()+150])
+        date_m = _DATE_RANGE_RE.search(raw[max(0, m.start() - 150):m.end() + 150])
         entries.append({
             "title": line[:120],
             "dates": date_m.group().strip() if date_m else None,

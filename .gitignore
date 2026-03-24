@@ -3,3 +3,5 @@ setup.sh
 resume.pdf
 __pycache__/
 .venv/
+test.py
+features.txt

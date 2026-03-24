@@ -1,4 +1,3 @@
-
 import json
 import os
 import re
@@ -10,33 +9,86 @@ OLLAMA_HOST    = os.getenv("OLLAMA_HOST",    "http://localhost:11434")
 OLLAMA_MODEL   = os.getenv("OLLAMA_MODEL",   "gemma3")
 OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "700"))
 
-_PROMPT_TEMPLATE = """You are a resume data extractor.
+_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "name":     {"type": ["string", "null"]},
+        "email":    {"type": ["string", "null"]},
+        "phone":    {"type": ["string", "null"]},
+        "location": {"type": ["string", "null"]},
+        "skills": {
+            "type": "array",
+            "items": {"type": "string"}
+        },
+        "education": {
+            "type": "array",
+            "items": {"type": "string"}
+        },
+        "experience": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "dates": {"type": ["string", "null"]}
+                },
+                "required": ["title", "dates"]
+            }
+        },
+        "projects": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name":        {"type": "string"},
+                    "description": {"type": ["string", "null"]}
+                },
+                "required": ["name"]
+            }
+        },
+        "certifications": {
+            "type": "array",
+            "items": {"type": "string"}
+        }
+    },
+    "required": ["name", "email", "phone", "location", "skills", "education", "experience", "projects", "certifications"]
+}
 
-You have been given:
-1. The resume as image(s) — use this for layout, formatting, and any text the extractor missed.
-2. The raw extracted text of the resume (below) — use this as the primary source of truth.
+_PROMPT_TEMPLATE = """You are a resume data extractor. Extract information from the resume and return a JSON object.
 
---- EXTRACTED RESUME TEXT START ---
+Rules:
+- Use the extracted text as the primary source; use images only to resolve ambiguity or recover missed text.
+- Skills must be atomic single items. Extract every skill, language, and tool listed across ALL skill subsections (Languages, AI/ML, DevOps, Data Analysis, Specialized Computing, Systems & Tools, Mathematics, etc.). For entries like "GPU Programming (Bend, CUDA)", discard the label and extract each item inside the parentheses as a separate skill: "Bend", "CUDA".
+- Experience contains actual jobs, internships, formal roles, and leadership positions (e.g. a club lead, ambassador, captain). Do not put projects here.
+- Leadership Experience sections in a resume belong in "experience", not "projects".
+- Projects go in the "projects" array. Only entries from "Project Experience" or similar sections belong here.
+- Education must include the institution and use the graduation or end year, not the start year: "B.Tech Computer Science at KIIT, 2027".
+- Location means the candidate's personal home city or address explicitly stated as such. A university name or employer city is not a location. If no personal address is listed, use null.
+- If a field is missing, use null for strings or [] for arrays. Never invent data.
+- Dates format: "Jan 2022 – Mar 2024" or "2020 – Present".
+
+Example — atomizing a parenthetical skill group:
+  Input:  "GPU Programming (Bend, CUDA)"
+  Output skills: ["Bend", "CUDA"]    ← discard the label entirely
+
+Example experience entry:
+  Input:  "Senior Backend Engineer — Stripe, Inc. | March 2021 – Present"
+  Output: {{"title": "Senior Backend Engineer at Stripe", "dates": "March 2021 – Present"}}
+
+Example leadership entry (goes in experience, not projects):
+  Input:  "Technical Lead, Microsoft Learn Student Ambassadors, KIIT Chapter | Mar 2024 – Present"
+  Output: {{"title": "Technical Lead at Microsoft Learn Student Ambassadors KIIT", "dates": "Mar 2024 – Present"}}
+
+Example project entry:
+  Input:  "ResumeParser — Built a FastAPI service that parses PDF resumes using LLMs."
+  Output: {{"name": "ResumeParser", "description": "Built a FastAPI service that parses PDF resumes using LLMs."}}
+
+--- EXTRACTED RESUME TEXT ---
 {text}
---- EXTRACTED RESUME TEXT END ---
+--- END ---
 
-Using BOTH sources above, extract the fields and return ONLY a single valid JSON object.
-No markdown, no code fences, no explanation — just the JSON.
+Return only a single JSON object. No markdown, no explanation."""
 
-Required schema:
-{{
-  "name":           "Full Name or null",
-  "email":          "email or null",
-  "phone":          "phone or null",
-  "location":       "City, Country or null",
-  "skills":         ["skill1", "skill2"],
-  "education":      ["Degree at Institution, Year"],
-  "experience":     [{{"title": "Role at Company", "dates": "Start – End"}}],
-  "certifications": ["cert1"]
-}}
-
-Use null for missing fields. Arrays may be empty [].
-Return ONLY the JSON object."""
 
 
 def _build_prompt(text: Optional[str]) -> str:
@@ -44,9 +96,12 @@ def _build_prompt(text: Optional[str]) -> str:
     return _PROMPT_TEMPLATE.format(text=clean)
 
 
+_NA_STRINGS = {"n/a", "none", "null", "not applicable", "-", ""}
+
+
 def _extract_json(raw: str) -> dict:
     raw = re.sub(r"```(?:json)?", "", raw).strip().rstrip("`").strip()
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    match = re.search(r'\{.*\}', raw, re.DOTALL)
     if not match:
         raise ValueError(f"No JSON object in model output: {raw[:300]!r}")
     return json.loads(match.group())
@@ -55,18 +110,25 @@ def _extract_json(raw: str) -> dict:
 def _validate(data: dict) -> dict:
     defaults = {
         "name": None, "email": None, "phone": None, "location": None,
-        "skills": [], "education": [], "experience": [], "certifications": [],
+        "skills": [], "education": [], "experience": [], "projects": [], "certifications": [],
     }
     for k, v in defaults.items():
         if k not in data:
             data[k] = v
-        elif isinstance(v, list) and not isinstance(data[k], list):
-            data[k] = [data[k]] if data[k] else []
+        elif isinstance(v, list):
+            if not isinstance(data[k], list):
+                data[k] = [data[k]] if data[k] else []
+            data[k] = [
+                item for item in data[k]
+                if not (isinstance(item, str) and item.strip().lower() in _NA_STRINGS)
+            ]
+        elif v is None:
+            if isinstance(data[k], str) and data[k].strip().lower() in _NA_STRINGS:
+                data[k] = None
     return data
 
 
 async def ollama_parse(b64_images: List[str], text: Optional[str] = None) -> dict:
-    
     payload = {
         "model": OLLAMA_MODEL,
         "messages": [{
@@ -75,7 +137,7 @@ async def ollama_parse(b64_images: List[str], text: Optional[str] = None) -> dic
             "images":  b64_images,
         }],
         "stream":  False,
-        "format":  "json",
+        "format":  _SCHEMA,
         "options": {"temperature": 0.05},
     }
 
